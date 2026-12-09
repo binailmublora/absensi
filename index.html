@@ -220,7 +220,7 @@
     <div class="logo-container">
       <img id="appSchoolLogo" src="binailmu.png" alt="Logo Sekolah" onerror="this.src='binailmu.png'">
     </div>
-    <h1 id="appSchoolTitle">E-Absensi & Portal Digital</h1>
+    <h1 id="appSchoolTitle">Bina Ilmu Blora - E-Absensi</h1>
     <p>Silakan scan wajah, scan kartu QR Code, atau masuk ke portal</p>
   </div>
 
@@ -247,9 +247,9 @@
 
     <!-- Menu Pindah Tab -->
     <div class="tab-navigation">
-      <button class="tab-btn active" onclick="switchTab('face-tab')">👤 Face Absensi</button>
-      <button class="tab-btn" onclick="switchTab('scan-tab')">📷 Scan QR Kartu</button>
-      <button class="tab-btn" onclick="switchTab('login-tab')">🔑 PIN Login</button>
+      <button class="tab-btn active" onclick="switchTab('face-tab', this)">👤 Face Absensi</button>
+      <button class="tab-btn" onclick="switchTab('scan-tab', this)">📷 Scan QR Kartu</button>
+      <button class="tab-btn" onclick="switchTab('login-tab', this)">🔑 PIN Login</button>
     </div>
 
     <!-- TAB 1: ABSENSI LANGSUNG BERBASIS FACE RECOGNITION -->
@@ -326,7 +326,7 @@
         </div>
         <div class="form-group">
           <label for="username">Email Pengguna</label>
-          <input type="text" id="username" placeholder="Masukkan email atau ID Anda" required>
+          <input type="text" id="username" placeholder="Masukkan email Anda" required>
         </div>
         <div class="form-group">
           <label for="password">Nomor PIN yang sudah diberikan</label>
@@ -339,24 +339,26 @@
   </div>
 
 <script>
-  // URL WEB APP GOOGLE APPS SCRIPT
-  const BACKEND_URL = "https://script.google.com/macros/s/AKfycbwKgBffn77lr279CjkOS2e3mDEKqriIHNbIiIO8bcI6tRQ_jcyIm-OkJvMfLJ3dQgf2/exec";
-  
+  // URL BACKEND PYTHON FASTAPI DI VERCEL
+  const API_BASE_URL = "https://absensi-dqwa.vercel.app";
+
   let html5QrcodeScanner;
   let canScan = true;
 
   // Konfigurasi Jam Operasional & Mode Absen
-  let modeAbsenAktif = "Kedatangan"; // "Kedatangan" atau "Kepulangan"
-  let faceModePurpose = "absen"; // "absen" (langsung) atau "login" (dashboard)
+  let modeAbsenAktif = "Kedatangan";
+  let faceModePurpose = "absen";
 
-  // State Face Recognition
+  // State Face Recognition & Master Cache
   let faceApiLoaded = false;
   let faceProfiles = [];
+  let masterSiswaMap = {};
+  let masterGuruMap = {};
   let faceVideoStream = null;
   let faceDetectInterval = null;
   let isFaceCooldown = false;
 
-  // Teks sambutan TTS audio (opsional jika didukung browser)
+  // Teks sambutan TTS audio
   function bicaraSambutan(teks) {
     if ('speechSynthesis' in window) {
       try {
@@ -369,7 +371,6 @@
     }
   }
 
-  // Manajemen Riwayat Presensi Hari Ini di Penyimpanan Klien
   function getTodayString() {
     const d = new Date();
     const y = d.getFullYear();
@@ -399,13 +400,11 @@
     } catch(e) {}
   }
 
-  // Cek apakah pengguna sudah absen hari ini sesuai status opsi sesi
   function cekStatusPresensiLokal(idKey) {
     const records = getRiwayatPresensiLokal();
     const cleanKey = (idKey || "").toString().toLowerCase().trim();
     const listSesi = records[cleanKey] || [];
 
-    // Jika opsi kedatangan dan kepulangan TIDAK diaktifkan
     if (!isFiturSesiAktif) {
       if (listSesi.length > 0) {
         return {
@@ -414,7 +413,6 @@
         };
       }
     } else {
-      // Jika opsi kedatangan dan kepulangan DIAKTIFKAN
       if (modeAbsenAktif === 'Kedatangan') {
         if (listSesi.includes('Kedatangan')) {
           return {
@@ -431,14 +429,11 @@
         }
       }
     }
-
     return { sudahAbsen: false };
   }
 
-  // Status apakah opsi sesi kedatangan & kepulangan diaktifkan
   let isFiturSesiAktif = false;
 
-  // Toggle aktifkan/nonaktifkan opsi absensi kedatangan dan kepulangan
   function toggleFiturSesi(aktif) {
     isFiturSesiAktif = aktif;
     localStorage.setItem('app_fitur_sesi_aktif', aktif ? 'true' : 'false');
@@ -455,12 +450,10 @@
     } else {
       if (wrapperTombol) wrapperTombol.style.display = 'none';
       if (labelJam) labelJam.style.display = 'none';
-      // Default jika nonaktif adalah Kedatangan
       modeAbsenAktif = 'Kedatangan';
     }
   }
 
-  // Tentukan mode kedatangan atau kepulangan
   function setModeAbsen(mode) {
     modeAbsenAktif = mode;
     const btnMasuk = document.getElementById('btnModeKedatangan');
@@ -481,7 +474,6 @@
     }
   }
 
-  // Otomatisasi rekomendasi mode absensi sesuai jam yang diatur Kepala Sekolah
   function evaluasiJamOperasionalOtomatis() {
     const jamMasukStr = localStorage.getItem('app_jam_masuk') || '07:00';
     const jamPulangStr = localStorage.getItem('app_jam_pulang') || '14:00';
@@ -494,7 +486,6 @@
     const pParts = jamPulangStr.split(':').map(Number);
     const pulangMinutes = (pParts[0] || 14) * 60 + (pParts[1] || 0);
 
-    // Jika waktu saat ini sudah mencapai/melewati jam pulang -> default ke Kepulangan
     if (curMinutes >= pulangMinutes) {
       setModeAbsen('Kepulangan');
     } else {
@@ -520,17 +511,13 @@
     startFaceRecognition();
   }
 
-  // Fungsi Pindah Tab Antarmuka
-  function switchTab(tabId) {
+  function switchTab(tabId, btnEl) {
     document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
     document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
-    
-    document.getElementById(tabId).classList.add('active');
-    if (event && event.currentTarget) {
-      event.currentTarget.classList.add('active');
-    }
 
-    // Kelola kamera masing-masing tab
+    document.getElementById(tabId).classList.add('active');
+    if (btnEl) btnEl.classList.add('active');
+
     if (tabId === 'scan-tab') {
       stopFaceCamera();
       startCamera();
@@ -543,7 +530,6 @@
     }
   }
 
-  // Fungsi Menjalankan Kamera Scanner
   function startCamera() {
     html5QrcodeScanner = new Html5Qrcode("reader");
     html5QrcodeScanner.start(
@@ -555,12 +541,11 @@
     });
   }
 
-  // Fungsi Ketika QR Code Berhasil Terbaca Kamera
+  // Fungsi Ketika QR Code Berhasil Terbaca Kamera -> POST ke /api/scan
   function onScanSuccess(decodedText) {
     if (!canScan) return;
     canScan = false;
 
-    // 1. Cek apakah sudah absen hari ini
     const statusCek = cekStatusPresensiLokal(decodedText);
     if (statusCek.sudahAbsen) {
       setScanStatus("⚠️ " + statusCek.pesan, "status-error");
@@ -572,10 +557,11 @@
       return;
     }
 
-    setScanStatus("Mencocokkan data ID...", "status-loading");
+    setScanStatus("Mencocokkan data kartu...", "status-loading");
 
     prosesPencatatanPresensi({
-      id: decodedText,
+      barcodeId: decodedText,
+      idTerkait: "",
       nama: "",
       role: "",
       metode: "Scanner QR Code"
@@ -584,24 +570,23 @@
         catatPresensiLokal(decodedText, modeAbsenAktif);
         if (res.nama) catatPresensiLokal(res.nama, modeAbsenAktif);
 
-        // Tampilkan Banner Sambutan Ahlan wa sahlan
         const banner = document.getElementById("bannerSambutanQR");
         const teks = document.getElementById("teksSambutanQR");
         if (banner && teks) {
-          teks.innerHTML = `${res.sambutan || ('Ahlan wa sahlan ' + (res.nama || ''))}! <strong>${res.msg}</strong>`;
+          teks.innerHTML = `${res.sambutan}! <strong>${res.msg}</strong>`;
           banner.style.display = "block";
           setTimeout(() => { banner.style.display = "none"; }, 4000);
         }
 
         bicaraSambutan(`Ahlan wa sahlan ${res.nama || ''}, absensi ${modeAbsenAktif} berhasil`);
         setScanStatus("✅ " + res.msg, "status-success");
-        pushToHistory(res.nama || decodedText, res.detail || res.entity || modeAbsenAktif);
+        pushToHistory(res.nama || decodedText, res.detail || modeAbsenAktif);
       } else {
         setScanStatus("❌ " + res.msg, "status-error");
       }
-      setTimeout(() => { 
-        canScan = true; 
-        setScanStatus("", ""); 
+      setTimeout(() => {
+        canScan = true;
+        setScanStatus("", "");
       }, 3500);
     }).catch(err => {
       setScanStatus("❌ Koneksi Gagal atau Respons Invalid", "status-error");
@@ -609,111 +594,112 @@
     });
   }
 
-  // Fungsi Terpadu Pencatatan Absensi dengan Cerdas Fallback
+  // Pencatatan Presensi Terpadu ke FastAPI Vercel (/api/scan atau manual fallback)
   async function prosesPencatatanPresensi(user) {
     const tglHariIni = getTodayString();
-    const jamStr = new Date().toTimeString().split(' ')[0];
 
-    // Coba panggilan utama ke scanAbsen
     try {
-      const resp = await fetch(BACKEND_URL, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({
-          action: "scanAbsen",
-          barcodeId: user.id,
-          nama: user.nama,
-          role: user.role,
-          from_face: user.metode === "Face Recognition",
-          metode: user.metode,
-          tipe_absen: modeAbsenAktif
-        })
-      });
-      const res = await resp.json();
-
-      // Jika berhasil di backend, langsung kembalikan
-      if (res && res.ok) {
-        return res;
+      // 1. Cari barcode_id jika datang dari Face Recognition menggunakan id_terkait
+      let barcodeToScan = (user.barcodeId || "").trim();
+      if (!barcodeToScan && user.idTerkait) {
+        const idKey = user.idTerkait.trim();
+        if (masterSiswaMap[idKey]) {
+          barcodeToScan = masterSiswaMap[idKey].barcode_id;
+        } else if (masterGuruMap[idKey]) {
+          barcodeToScan = masterGuruMap[idKey].barcode_id;
+        }
       }
 
-      // Jika gagal karena ID tidak dikenali (misal backend Apps Script belum diperbarui), jalankan fallback
-      console.warn("Pencatatan scanAbsen gagal, menjalankan fallback cerdas:", res ? res.msg : "");
-
-      const roleLower = (user.role || "").toLowerCase();
-      const idLower = (user.id || "").toLowerCase();
-      const isGuru = roleLower.includes("guru") || roleLower.includes("kepala") || roleLower.includes("staf") || idLower.startsWith("g");
-
-      if (isGuru) {
-        // Fallback simpanAbsensiGuru yang 100% aktif di backend
-        const respGuru = await fetch(BACKEND_URL, {
+      // 2. Jika punya barcode_id (SIS-... atau GRU-...), kirim ke /api/scan
+      if (barcodeToScan) {
+        const resp = await fetch(`${API_BASE_URL}/api/scan`, {
           method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "simpanAbsensiGuru",
+            barcode_id: barcodeToScan,
+            diinput_oleh: `${user.metode} (${modeAbsenAktif})`
+          })
+        });
+        const res = await resp.json();
+
+        if (!resp.ok) {
+          return { ok: false, msg: res.detail || "Barcode tidak ditemukan" };
+        }
+
+        if (res.status === "success") {
+          const namaObj = res.data ? res.data.nama : (user.nama || barcodeToScan);
+          const detailObj = res.data ? (res.data.kelas || res.data.jabatan || res.tipe) : "";
+          return {
+            ok: true,
+            nama: namaObj,
+            detail: detailObj,
+            jam: res.jam,
+            msg: res.message,
+            sambutan: `Ahlan wa sahlan ${namaObj}`
+          };
+        } else if (res.status === "warning") {
+          return { ok: false, msg: res.message };
+        }
+      }
+
+      // 3. Fallback jika Face Recognition belum terhubung barcode_id -> simpan manual berdasarkan idTerkait
+      const idTerkait = (user.idTerkait || "").trim();
+      if (masterGuruMap[idTerkait]) {
+        const g = masterGuruMap[idTerkait];
+        const respG = await fetch(`${API_BASE_URL}/api/absensi/guru/manual`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
             tanggal: tglHariIni,
-            guru: [{
-              id_guru: user.id,
-              nama: user.nama || "Guru (" + user.id + ")",
-              jabatan: user.role || "Guru",
+            id_guru: g.id_guru,
+            nama: g.nama,
+            jabatan: g.jabatan,
+            status: "Masuk",
+            diinput_oleh: user.metode,
+            keterangan: modeAbsenAktif
+          })
+        });
+        const resG = await respG.json();
+        if (respG.ok && resG.status === "success") {
+          return {
+            ok: true,
+            nama: g.nama,
+            detail: g.jabatan,
+            msg: resG.message,
+            sambutan: `Ahlan wa sahlan ${g.nama}`
+          };
+        }
+      } else if (masterSiswaMap[idTerkait]) {
+        const s = masterSiswaMap[idTerkait];
+        const respS = await fetch(`${API_BASE_URL}/api/absensi/siswa/manual`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tanggal: tglHariIni,
+            diinput_oleh: user.metode,
+            items: [{
+              id_siswa: s.id_siswa,
+              nama: s.nama,
+              kelas: s.kelas,
               status: "Masuk",
-              jam: jamStr,
-              metode: user.metode,
-              keterangan: modeAbsenAktif + " (" + jamStr + ")"
-            }],
-            nama_user: "Sistem Otomatis"
+              keterangan: modeAbsenAktif
+            }]
           })
         });
-        const resGuru = await respGuru.json();
-        if (resGuru && resGuru.ok) {
+        const resS = await respS.json();
+        if (respS.ok && resS.status === "success") {
           return {
             ok: true,
-            entity: "Guru",
-            id: user.id,
-            nama: user.nama || user.id,
-            detail: user.role || "Guru",
-            jam: jamStr,
-            tipe_absen: modeAbsenAktif,
-            msg: "Absensi " + modeAbsenAktif + " Guru berhasil dicatat pukul " + jamStr,
-            sambutan: "Ahlan wa sahlan " + (user.nama || user.id)
-          };
-        }
-      } else {
-        // Fallback simpanAbsensiSiswa
-        const respSiswa = await fetch(BACKEND_URL, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            action: "simpanAbsensiSiswa",
-            tanggal: tglHariIni,
-            kelas: user.detail || user.kelas || "",
-            data: [{
-              id_siswa: user.id,
-              nama: user.nama || user.id,
-              status: "H"
-            }],
-            nama_user: user.metode + " (" + modeAbsenAktif + ")"
-          })
-        });
-        const resSiswa = await respSiswa.json();
-        if (resSiswa && resSiswa.ok) {
-          return {
-            ok: true,
-            entity: "Siswa",
-            id: user.id,
-            nama: user.nama || user.id,
-            detail: user.detail || "Siswa",
-            jam: jamStr,
-            tipe_absen: modeAbsenAktif,
-            msg: "Absensi " + modeAbsenAktif + " berhasil dicatat pukul " + jamStr,
-            sambutan: "Ahlan wa sahlan " + (user.nama || user.id)
+            nama: s.nama,
+            detail: s.kelas,
+            msg: resS.message,
+            sambutan: `Ahlan wa sahlan ${s.nama}`
           };
         }
       }
 
-      // Jika fallback juga tidak berhasil, teruskan pesan asli
-      return res || { ok: false, msg: "Gagal memproses absensi." };
-
-    } catch(err) {
+      return { ok: false, msg: "Data siswa/guru untuk akun wajah ini belum terhubung di database." };
+    } catch (err) {
       return { ok: false, msg: "Kendala koneksi: " + err.message };
     }
   }
@@ -754,57 +740,70 @@
   }
 
   // ==========================================
-  // LOGIKA PORTAL LOGIN DAN PENGALIHAN DASHBOARD
+  // LOGIKA PORTAL LOGIN KE /api/login
   // ==========================================
   function handleLogin(e) {
     e.preventDefault();
-    const role = document.getElementById("role").value;
-    const user = document.getElementById("username").value;
-    const pass = document.getElementById("password").value;
+    const selectedRole = document.getElementById("role").value;
+    const emailInput = document.getElementById("username").value.trim();
+    const pinInput = document.getElementById("password").value.trim();
     const statusEl = document.getElementById("status-login");
 
     statusEl.style.color = "var(--primary)";
     statusEl.innerText = "Memverifikasi akun...";
 
-    fetch(BACKEND_URL, {
+    fetch(`${API_BASE_URL}/api/login`, {
       method: "POST",
-      body: JSON.stringify({ action: "loginPortal", role: role, username: user, password: pass })
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: emailInput, pin: pinInput })
     })
-    .then(response => response.json())
+    .then(async response => {
+      const res = await response.json();
+      if (!response.ok) {
+        throw new Error(res.detail || "Email atau PIN tidak sesuai");
+      }
+      return res;
+    })
     .then(res => {
-      if (res.ok) {
+      if (res.status === "success" && Array.isArray(res.users) && res.users.length > 0) {
+        // Cocokkan role jika email memiliki lebih dari 1 hak akses (misal Guru sekaligus Orang Tua)
+        const normalizeRole = r => (r || "").toLowerCase().replace(/\s+/g, "");
+        const matchedUser = res.users.find(u => normalizeRole(u.role) === normalizeRole(selectedRole)) || res.users[0];
+
         statusEl.style.color = "var(--success)";
-        statusEl.innerText = `Login Berhasil! Mengalihkan halaman...`;
+        statusEl.innerText = `Login Berhasil (${matchedUser.nama})! Mengalihkan halaman...`;
 
-        // Menyimpan token dan data identitas ke LocalStorage browser
-        localStorage.setItem('auth_token', res.auth_token); 
-        localStorage.setItem('user_nama', res.nama);
-        localStorage.setItem('user_role', res.role); 
-        localStorage.setItem('id_terkait', res.idTerkait);
+        localStorage.setItem('auth_token', 'SESSION_' + Date.now());
+        localStorage.setItem('user_email', matchedUser.email);
+        localStorage.setItem('user_nama', matchedUser.nama);
+        localStorage.setItem('user_role', matchedUser.role);
+        localStorage.setItem('id_terkait', matchedUser.id_terkait || '');
+        if (matchedUser.foto) {
+          localStorage.setItem('user_foto', matchedUser.foto);
+        }
 
-        // Pengalihan halaman yang sinkron dengan penamaan return role Apps Script
         setTimeout(() => {
-          redirectByRole(res.role);
-        }, 1000);
-
+          redirectByRole(matchedUser.role);
+        }, 900);
       } else {
         statusEl.style.color = "var(--danger)";
-        statusEl.innerText = "Gagal login: " + res.msg;
+        statusEl.innerText = "Gagal login: Data pengguna tidak ditemukan.";
       }
     })
     .catch(err => {
       statusEl.style.color = "var(--danger)";
-      statusEl.innerText = "Terjadi kendala jaringan saat otentikasi.";
+      statusEl.innerText = "Gagal login: " + err.message;
       console.error(err);
     });
   }
 
   function redirectByRole(role) {
-    if (role === 'KepalaSekolah' || role === 'Kepala Sekolah') {
+    const r = (role || "").toLowerCase().replace(/\s+/g, "");
+    if (r === 'kepalasekolah') {
       window.location.href = 'dashboard-kepsek.html';
-    } else if (role === 'Guru') {
+    } else if (r === 'guru') {
       window.location.href = 'dashboard-guru.html';
-    } else if (role === 'OrangTua' || role === 'Orang Tua') {
+    } else if (r === 'orangtua') {
       window.location.href = 'dashboard-orangtua.html';
     } else {
       window.location.href = 'dashboard-kepsek.html';
@@ -812,7 +811,7 @@
   }
 
   // ==========================================
-  // FITUR LOGIN BERBASIS FACE RECOGNITION
+  // FITUR FACE RECOGNITION KE /api/users/faces & /api/master
   // ==========================================
   async function initFaceAPI() {
     try {
@@ -821,26 +820,44 @@
       await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
       await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
       faceApiLoaded = true;
-      console.log("Model Face-API siap.");
     } catch(err) {
       console.warn("Gagal inisialisasi Face-API:", err);
     }
   }
 
-  async function loadFaceProfiles() {
+  async function loadMasterAndFaces() {
     try {
-      const response = await fetch(BACKEND_URL, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "getFaceProfiles" })
-      });
-      const res = await response.json();
-      if (res.ok && Array.isArray(res.data)) {
-        faceProfiles = res.data;
-        console.log(`Berhasil memuat ${faceProfiles.length} profil wajah.`);
+      const [masterResp, facesResp] = await Promise.all([
+        fetch(`${API_BASE_URL}/api/master`),
+        fetch(`${API_BASE_URL}/api/users/faces`)
+      ]);
+
+      const masterRes = await masterResp.json();
+      if (masterRes.status === "success") {
+        (masterRes.siswa || []).forEach(s => { masterSiswaMap[s.id_siswa] = s; });
+        (masterRes.guru || []).forEach(g => { masterGuruMap[g.id_guru] = g; });
+      }
+
+      const facesRes = await facesResp.json();
+      if (facesRes.status === "success" && Array.isArray(facesRes.data)) {
+        faceProfiles = facesRes.data.map(u => {
+          let desc = u.face_descriptor;
+          if (typeof desc === "string") {
+            try { desc = JSON.parse(desc); } catch(e) { desc = null; }
+          }
+          return {
+            id: u.id,
+            email: u.email,
+            nama: u.nama,
+            role: u.role,
+            idTerkait: u.id_terkait,
+            faceDescriptor: desc
+          };
+        });
+        console.log(`Berhasil memuat ${faceProfiles.length} profil wajah dari Supabase.`);
       }
     } catch(err) {
-      console.warn("Gagal memuat profil wajah:", err);
+      console.warn("Gagal memuat data master/wajah:", err);
     }
   }
 
@@ -855,7 +872,7 @@
       await initFaceAPI();
     }
     if (faceProfiles.length === 0) {
-      await loadFaceProfiles();
+      await loadMasterAndFaces();
     }
 
     const video = document.getElementById("faceVideo");
@@ -884,12 +901,17 @@
 
     if (faceDetectInterval) clearInterval(faceDetectInterval);
 
-    // Ambil matcher jika ada profile yang valid
     const labeledDescriptors = [];
     faceProfiles.forEach(p => {
       if (p.faceDescriptor && Array.isArray(p.faceDescriptor) && p.faceDescriptor.length === 128) {
         labeledDescriptors.push(new faceapi.LabeledFaceDescriptors(
-          JSON.stringify({ id: p.id, nama: p.nama, role: p.role }),
+          JSON.stringify({
+            id: p.id,
+            email: p.email,
+            nama: p.nama,
+            role: p.role,
+            idTerkait: p.idTerkait
+          }),
           [new Float32Array(p.faceDescriptor)]
         ));
       }
@@ -918,7 +940,7 @@
           const match = faceMatcher.findBestMatch(detection.descriptor);
           if (match.label !== 'unknown') {
             const userData = JSON.parse(match.label);
-            isFaceCooldown = true; // Kunci sementara agar tidak double-scan
+            isFaceCooldown = true;
 
             // 1. JIKA MODE LOGIN PORTAL
             if (faceModePurpose === 'login') {
@@ -927,9 +949,10 @@
               statusEl.innerHTML = `✅ Wajah Dikenali: <strong>${userData.nama}</strong> (${userData.role})<br>Mengalihkan ke dashboard...`;
 
               localStorage.setItem('auth_token', 'FACE_' + Date.now());
+              localStorage.setItem('user_email', userData.email || '');
               localStorage.setItem('user_nama', userData.nama);
               localStorage.setItem('user_role', userData.role);
-              localStorage.setItem('id_terkait', userData.id);
+              localStorage.setItem('id_terkait', userData.idTerkait || '');
 
               setTimeout(() => {
                 redirectByRole(userData.role);
@@ -937,9 +960,9 @@
               return;
             }
 
-            // 2. JIKA MODE ABSENSI HARIAN LANGSUNG SEPERTI HALNYA QR CODE
-            // Cek apakah sudah absen hari ini
-            const statusCek = cekStatusPresensiLokal(userData.id) || cekStatusPresensiLokal(userData.nama);
+            // 2. JIKA MODE ABSENSI HARIAN LANGSUNG
+            const cekKey = userData.idTerkait || userData.nama;
+            const statusCek = cekStatusPresensiLokal(cekKey);
             if (statusCek && statusCek.sudahAbsen) {
               const banner = document.getElementById("bannerSambutanWajah");
               if (banner) banner.style.display = "none";
@@ -959,39 +982,35 @@
             statusEl.innerHTML = `Mencatat Absensi ${modeAbsenAktif} untuk <strong>${userData.nama}</strong>...`;
 
             prosesPencatatanPresensi({
-              id: userData.id,
+              barcodeId: "",
+              idTerkait: userData.idTerkait,
               nama: userData.nama,
               role: userData.role,
-              detail: userData.role,
               metode: "Face Recognition"
             }).then(res => {
               const banner = document.getElementById("bannerSambutanWajah");
               const teks = document.getElementById("teksSambutanWajah");
 
               if (res.ok) {
-                // Catat ke memori presensi lokal agar tidak double-absen
-                catatPresensiLokal(userData.id, modeAbsenAktif);
+                catatPresensiLokal(cekKey, modeAbsenAktif);
                 catatPresensiLokal(userData.nama, modeAbsenAktif);
 
-                // Tampilkan Banner Sambutan Ahlan wa sahlan hanya jika sukses
                 if (banner && teks) {
-                  teks.innerHTML = `${res.sambutan || ('Ahlan wa sahlan ' + userData.nama)}!<br><strong>${res.msg || ('Absensi ' + modeAbsenAktif + ' Berhasil')}</strong>`;
+                  teks.innerHTML = `${res.sambutan}!<br><strong>${res.msg}</strong>`;
                   banner.style.display = "block";
                 }
 
-                // Audio ucapan sambutan
                 bicaraSambutan(`Ahlan wa sahlan ${userData.nama}, absensi ${modeAbsenAktif} berhasil`);
 
                 statusEl.className = "status-success";
-                statusEl.innerHTML = `✅ <strong>${userData.nama}</strong> (${userData.role}) - Absensi ${modeAbsenAktif} Berhasil Dicatat!`;
-                pushToFaceHistory(userData.nama, `${modeAbsenAktif} • ${userData.role}`);
+                statusEl.innerHTML = `✅ <strong>${userData.nama}</strong> (${res.detail || userData.role}) - Absensi ${modeAbsenAktif} Berhasil Dicatat!`;
+                pushToFaceHistory(userData.nama, `${modeAbsenAktif} • ${res.detail || userData.role}`);
               } else {
                 if (banner) banner.style.display = "none";
                 statusEl.className = "status-error";
                 statusEl.innerHTML = `⚠️ ${res.msg || 'Gagal menyimpan absensi'}`;
               }
 
-              // Cooldown 3.5 detik lalu buka kembali scanner untuk orang selanjutnya
               setTimeout(() => {
                 if (banner) banner.style.display = "none";
                 isFaceCooldown = false;
@@ -1035,7 +1054,6 @@
     if (video) video.srcObject = null;
   }
 
-  // Muat identitas sekolah (white-label)
   function muatBrandingSekolah() {
     const savedName = localStorage.getItem('app_school_name');
     const savedLogo = localStorage.getItem('app_school_logo');
@@ -1048,12 +1066,12 @@
     }
   }
 
-  window.onload = function() {
+  window.onload = async function() {
     muatBrandingSekolah();
     const fiturSesiSaved = localStorage.getItem('app_fitur_sesi_aktif') === 'true';
     toggleFiturSesi(fiturSesiSaved);
-    initFaceAPI();
-    loadFaceProfiles();
+    await initFaceAPI();
+    await loadMasterAndFaces();
     startFaceRecognition();
   };
 </script>
